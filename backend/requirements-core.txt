@@ -1,0 +1,64 @@
+# Core Framework
+fastapi
+uvicorn[standard]
+python-multipart
+
+# Database
+sqlalchemy
+pydantic
+pydantic-settings
+psycopg2-binary
+alembic
+
+# PDF Processing (without OCR)
+PyPDF2
+pdfplumber
+pdf2image
+Pillow
+
+# Text Processing
+langdetect
+sentence-transformers
+
+# Vector Database - pgvector (integrated with PostgreSQL)
+# Uses native PostgreSQL pgvector extension via SQLAlchemy
+
+# Search Engine
+elasticsearch>=8.0.0,<9.0.0
+
+# ============================================
+# OCR Processing
+# ============================================
+# Tesseract OCR (fast traditional OCR)
+pytesseract
+
+# Similarity calculation for OCR Decision Engine
+scikit-learn
+numpy
+
+# ============================================
+# LLM Integration
+# ============================================
+# vLLM (High-Throughput) - OpenAI-compatible API
+langchain-openai>=0.1.0
+
+# Ollama (Vision Models) - For OCR
+langchain-ollama>=0.1.0
+httpx>=0.25.0
+
+# Groq API (Fallback)
+groq
+
+# LangChain Core
+langchain
+langchain-community
+langchain-groq
+langchain-core>=0.2.0
+
+# Authentication
+python-jose[cryptography]
+passlib[bcrypt]
+cryptography
+
+# Utilities
+python-dotenv

@@ -1,0 +1,9 @@
+# Reranker Service Dependencies
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+httpx>=0.24.0
+pydantic>=2.0.0
+
+# Cross-Encoder for reranking
+sentence-transformers>=2.2.0
+torch>=2.0.0

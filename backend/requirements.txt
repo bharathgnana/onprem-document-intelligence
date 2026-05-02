@@ -1,0 +1,66 @@
+# Core dependencies
+fastapi
+uvicorn
+sqlalchemy
+pydantic
+pydantic-settings
+
+# Database
+psycopg2-binary
+asyncpg  # Async PostgreSQL driver for async operations
+alembic
+
+# Elasticsearch for hybrid search
+elasticsearch>=8.0.0
+
+# PDF Processing
+PyPDF2
+pdfplumber
+pdf2image
+Pillow
+
+# Text Processing
+langdetect
+sentence-transformers
+
+# Vector DB - pgvector (integrated with PostgreSQL)
+# No separate package needed - uses SQLAlchemy with native PostgreSQL pgvector extension
+
+# ============================================
+# OCR Processing
+# ============================================
+# Tesseract OCR (fast traditional OCR)
+pytesseract
+
+# Similarity calculation for OCR Decision Engine
+scikit-learn
+numpy
+
+# AI/ML (Production only - optional)
+# paddleocr
+paddlepaddle
+
+# ============================================
+# LLM Providers
+# ============================================
+# vLLM (High-Throughput) - Primary provider for text generation
+# Uses OpenAI-compatible API, so we need langchain-openai
+langchain-openai>=0.1.0
+
+# Ollama (Vision Models) - For OCR with LLaVA/Llama Vision
+langchain-ollama>=0.1.0
+httpx>=0.25.0
+
+# Groq API (Fallback/Remote) - Optional
+groq
+
+# LangChain Core (shared by all providers)
+langchain-core>=0.2.0
+langchain-groq>=0.1.0
+
+# Auth
+python-jose
+passlib
+python-multipart
+cryptography
+# asyncpg for async db

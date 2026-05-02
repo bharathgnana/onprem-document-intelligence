@@ -1,0 +1,64 @@
+# ==============================================================================
+# GPU-Accelerated Dependencies for Blackwell Optimization
+# ==============================================================================
+# These packages provide CUDA acceleration for the OCR Decision Engine
+# and inference optimization.
+
+# ============================================
+# CUDA/GPU Acceleration (RAPIDS)
+# ============================================
+# cuPy - GPU-accelerated NumPy (for GPU preprocessing)
+cupy-cuda12x>=13.0.0
+
+# ============================================
+# GPU Image Preprocessing
+# ============================================
+# OpenCV with CUDA support (build from source or use opencv-contrib)
+# Note: For full CUDA support, build opencv with CUDA flags
+# pip install opencv-python-headless for CPU-only fallback
+opencv-python-headless>=4.8.0
+
+# cupyx.scipy for GPU-accelerated image operations
+# (included with cupy)
+
+# cuML - GPU-accelerated ML algorithms (TF-IDF, similarity)
+# Note: Install via RAPIDS conda or pip with --extra-index-url https://pypi.nvidia.com
+# cudf-cu12>=24.02
+# cuml-cu12>=24.02
+
+# ============================================
+# Async Performance
+# ============================================
+# High-performance event loop
+uvloop>=0.19.0
+
+# Fast HTTP parsing
+httptools>=0.6.0
+
+# Async HTTP client with HTTP/2
+httpx[http2]>=0.26.0
+
+# ============================================
+# TensorRT-LLM Client (Optional)
+# ============================================
+# For TRT-LLM backend support
+# tensorrt-llm>=0.8.0
+# triton-client>=2.42.0
+
+# ============================================
+# Profiling & Monitoring
+# ============================================
+# GPU monitoring
+pynvml>=11.5.0
+
+# Performance profiling
+py-spy>=0.3.0
+
+# ============================================
+# Additional Optimizations
+# ============================================
+# Fast JSON parsing
+orjson>=3.9.0
+
+# Memory-efficient data structures
+pyarrow>=15.0.0

@@ -1,0 +1,397 @@
+# ==============================================================================
+# On-Prem Document Intelligence - Docker Compose
+# ==============================================================================
+#
+# A self-hosted, GPU-accelerated RAG (Retrieval-Augmented Generation) stack for
+# document understanding. Designed for on-premise deployment on workstations,
+# servers, and edge AI devices like NVIDIA DGX Spark / Jetson.
+#
+# Architecture:
+#   - Ollama:        On-premise LLM inference (Qwen3-Coder)
+#   - Tesseract:     OCR with parallel processing
+#   - PostgreSQL:    Metadata + pgvector storage
+#   - Elasticsearch: Hybrid keyword + BM25 search
+#   - TensorRT-LLM:  Optional Blackwell-optimized vision OCR (profile: trtllm)
+#
+# Usage:
+#   cp .env.example .env                    # configure (or use defaults)
+#   docker compose up -d                    # standard mode
+#   docker compose --profile trtllm up -d   # with TensorRT-LLM vision OCR
+#
+# Endpoints (after startup):
+#   Frontend:  http://localhost:3001
+#   API:       http://localhost:8001
+#   Ollama:    http://localhost:11434
+# ==============================================================================
+
+name: onprem-document-intelligence
+
+services:
+  # ============================================================================
+  # PostgreSQL with pgvector - Metadata + Vector Embeddings
+  # ============================================================================
+  postgres:
+    image: pgvector/pgvector:pg15
+    container_name: onprem-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-appuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_DB: ${POSTGRES_DB:-documents}
+    volumes:
+      - onprem_postgres_data:/var/lib/postgresql/data
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-appuser} -d ${POSTGRES_DB:-documents}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================================================
+  # Elasticsearch - Hybrid Keyword Search (BM25)
+  # ============================================================================
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: onprem-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=${ES_JAVA_OPTS:--Xms512m -Xmx512m}"
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - onprem_elasticsearch_data:/usr/share/elasticsearch/data
+    ports:
+      - "127.0.0.1:9200:9200"
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================================================
+  # Tesseract OCR Service
+  # ============================================================================
+  tesseract:
+    build:
+      context: ./tesseract-service
+      dockerfile: Dockerfile
+    container_name: onprem-tesseract
+    environment:
+      - OCR_DEFAULT_LANG=${OCR_DEFAULT_LANG:-eng}
+      - OCR_DEFAULT_DPI=${OCR_DEFAULT_DPI:-300}
+      - OCR_MAX_WORKERS=${TESSERACT_MAX_WORKERS:-16}
+      - OCR_USE_PROCESS_POOL=true
+      - OCR_DEFAULT_OEM=1
+      - OCR_DEFAULT_PSM=6
+      - OCR_MAX_FILE_SIZE=52428800
+      - OMP_THREAD_LIMIT=1
+      - OMP_NUM_THREADS=1
+      - OPENBLAS_NUM_THREADS=1
+      - MKL_NUM_THREADS=1
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./uploads:/app/uploads:ro
+      - onprem_ocr_cache:/app/cache
+    ports:
+      - "127.0.0.1:8100:8100"
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8100/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # ============================================================================
+  # Ollama - On-Premise LLM Inference (GPU-accelerated)
+  # ============================================================================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: onprem-ollama
+    runtime: nvidia
+    volumes:
+      - onprem_ollama_models:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+    networks:
+      - onprem-network
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-4}
+      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-2}
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_NUM_GPU=999
+      - OLLAMA_CONTEXT_LENGTH=${OLLAMA_CONTEXT_LENGTH:-65536}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # ============================================================================
+  # Ollama Model Initialization (one-shot)
+  # ============================================================================
+  ollama-init:
+    image: curlimages/curl:latest
+    container_name: onprem-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - onprem-network
+    entrypoint: >
+      sh -c "echo 'Pulling analysis model (${OLLAMA_MODEL:-qwen3-coder:30b})...' &&
+             curl -X POST http://ollama:11434/api/pull -d '{\"name\": \"${OLLAMA_MODEL:-qwen3-coder:30b}\"}' &&
+             echo 'Pulling embedding model (${OLLAMA_EMBEDDING_MODEL:-mxbai-embed-large})...' &&
+             curl -X POST http://ollama:11434/api/pull -d '{\"name\": \"${OLLAMA_EMBEDDING_MODEL:-mxbai-embed-large}\"}' &&
+             echo 'Model initialization complete.'"
+    restart: "no"
+
+  # ============================================================================
+  # TensorRT-LLM (optional, Blackwell-optimized vision OCR)
+  # ============================================================================
+  tensorrt-llm:
+    image: nvcr.io/nvidia/tritonserver:24.08-trtllm-python-py3
+    container_name: onprem-trtllm
+    profiles:
+      - trtllm
+    runtime: nvidia
+    volumes:
+      - onprem_trtllm_engines:/engines
+    ports:
+      - "127.0.0.1:8355:8000"
+    networks:
+      - onprem-network
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - TRTLLM_MAX_BATCH_SIZE=${TRTLLM_MAX_BATCH_SIZE:-64}
+      - TRTLLM_ENABLE_FLASH_ATTENTION=true
+      - TRTLLM_ENABLE_PAGED_ATTENTION=true
+      - TRTLLM_QUANTIZATION=${TRTLLM_QUANTIZATION:-fp4}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+
+  # ============================================================================
+  # Backend - FastAPI orchestrator
+  # ============================================================================
+  backend:
+    build:
+      context: .
+      dockerfile: ${BACKEND_DOCKERFILE:-backend/Dockerfile}
+    container_name: onprem-backend
+    environment:
+      - APP_USERNAME=${APP_USERNAME:-admin}
+      - APP_PASSWORD=${APP_PASSWORD:-changeme123}
+      - SECRET_KEY=${SECRET_KEY:-please-change-this-secret-key-in-production}
+
+      - LLM_PROVIDER=ollama
+      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3-coder:30b}
+      - OLLAMA_VISION_MODEL=${OLLAMA_VISION_MODEL:-llama3.2-vision:11b}
+      - OLLAMA_EMBEDDING_MODEL=${OLLAMA_EMBEDDING_MODEL:-mxbai-embed-large}
+      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-1024}
+
+      - TRTLLM_ENABLED=${TRTLLM_ENABLED:-false}
+      - TRTLLM_HOST=tensorrt-llm
+      - TRTLLM_PORT=8000
+      - TRTLLM_VISION_MODEL=${TRTLLM_VISION_MODEL:-/engines/llama-vision-11b}
+
+      - EMBEDDING_PROVIDER=sentence-transformers
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      - EMBEDDING_DEVICE=cpu
+
+      - RERANKER_ENABLED=${RERANKER_ENABLED:-true}
+      - RERANKER_PROVIDER=cross-encoder
+      - CROSS_ENCODER_MODEL=${CROSS_ENCODER_MODEL:-cross-encoder/ms-marco-MiniLM-L-6-v2}
+      - RERANKER_CANDIDATES=${RERANKER_CANDIDATES:-50}
+
+      - OCR_USE_SMART_SERVICE=${OCR_USE_SMART_SERVICE:-true}
+      - OCR_CONFIDENCE_THRESHOLD=${OCR_CONFIDENCE_THRESHOLD:-0.93}
+      - TESSERACT_SERVICE_URL=http://tesseract:8100
+      - TESSERACT_USE_EXTERNAL=true
+      - TESSERACT_TIMEOUT=120
+
+      - EMBEDDING_SERVICE_URL=http://embedding-service:8200
+      - EMBEDDING_SERVICE_ENABLED=${EMBEDDING_SERVICE_ENABLED:-true}
+      - RERANKER_SERVICE_URL=http://reranker-service:8300
+      - RERANKER_SERVICE_ENABLED=${RERANKER_SERVICE_ENABLED:-true}
+      - GPU_PREPROCESS_SERVICE_URL=http://gpu-preprocess:8400
+      - GPU_PREPROCESS_SERVICE_ENABLED=${GPU_PREPROCESS_SERVICE_ENABLED:-false}
+
+      - USE_GPU_PREPROCESSING=${USE_GPU_PREPROCESSING:-false}
+      - GPU_PREPROCESSING_BACKEND=${GPU_PREPROCESSING_BACKEND:-auto}
+      - GPU_PREPROCESSING_DPI=${GPU_PREPROCESSING_DPI:-300}
+
+      - OCR_MAX_WORKERS=${OCR_MAX_WORKERS:-16}
+      - OCR_BATCH_SIZE=${OCR_BATCH_SIZE:-8}
+      - OCR_DPI=${OCR_DPI:-300}
+
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-appuser}:${POSTGRES_PASSWORD_URLENCODED:-changeme123}@postgres:5432/${POSTGRES_DB:-documents}
+      - ELASTICSEARCH_HOST=elasticsearch
+      - ELASTICSEARCH_PORT=9200
+      - PROMPTS_DIR=/app/prompts
+
+      - PYTHONASYNCIODEBUG=0
+      - CUDA_MODULE_LOADING=${CUDA_MODULE_LOADING:-LAZY}
+    volumes:
+      - ./backend:/app
+      - ./prompts:/app/prompts
+      - ./uploads:/app/uploads
+      - onprem_ocr_cache:/app/ocr_cache
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      tesseract:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+      embedding-service:
+        condition: service_started
+      reranker-service:
+        condition: service_healthy
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+  # ============================================================================
+  # Embedding Service - text embeddings via Ollama
+  # ============================================================================
+  embedding-service:
+    build:
+      context: ./embedding-service
+      dockerfile: Dockerfile
+    container_name: onprem-embedding
+    environment:
+      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - EMBEDDING_MODEL=${OLLAMA_EMBEDDING_MODEL:-mxbai-embed-large}
+      - EMBEDDING_CACHE_SIZE=10000
+      - EMBEDDING_CACHE_TTL=3600
+      - LOG_LEVEL=INFO
+    ports:
+      - "127.0.0.1:8200:8200"
+    depends_on:
+      ollama:
+        condition: service_started
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8200/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # ============================================================================
+  # GPU Preprocessing Service (optional, profile: gpu)
+  # ============================================================================
+  gpu-preprocess:
+    build:
+      context: ./gpu-preprocess-service
+      dockerfile: Dockerfile
+    container_name: onprem-gpu-preprocess
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - PREPROCESS_DPI=150
+      - DOWNSAMPLE_FACTOR=0.5
+      - MAX_BATCH_SIZE=32
+      - LOG_LEVEL=INFO
+    ports:
+      - "127.0.0.1:8400:8400"
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8400/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    profiles: ["gpu"]
+
+  # ============================================================================
+  # Reranker Service - cross-encoder reranking
+  # ============================================================================
+  reranker-service:
+    build:
+      context: ./reranker-service
+      dockerfile: Dockerfile
+    container_name: onprem-reranker
+    environment:
+      - CROSS_ENCODER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+      - RERANKER_DEVICE=cpu
+      - MAX_CANDIDATES=100
+      - OLLAMA_HOST=ollama
+      - OLLAMA_PORT=11434
+      - USE_OLLAMA_RERANK=false
+      - LOG_LEVEL=INFO
+    ports:
+      - "127.0.0.1:8300:8300"
+    networks:
+      - onprem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8300/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  # ============================================================================
+  # Frontend - React SPA
+  # ============================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: onprem-frontend
+    ports:
+      - "127.0.0.1:3001:3001"
+    depends_on:
+      - backend
+    networks:
+      - onprem-network
+    restart: unless-stopped
+
+networks:
+  onprem-network:
+    driver: bridge
+
+volumes:
+  onprem_postgres_data:
+  onprem_elasticsearch_data:
+  onprem_ocr_cache:
+  onprem_ollama_models:
+  onprem_trtllm_engines:
